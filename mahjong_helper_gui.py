@@ -83,6 +83,13 @@ class SidePanel(tk.Tk):
         self.overrideredirect(True)          # 无边框，像贴在游戏窗口边上
         self.attributes("-topmost", True)
         self.configure(bg="#111418")
+        # 窗口图标（任务栏/Alt+Tab 也用它）
+        try:
+            ico = os.path.join(BASE_DIR, "assets", "icon.ico")
+            if os.path.isfile(ico):
+                self.iconbitmap(ico)
+        except Exception:
+            pass
 
         self.hwnd_game = None
         self.game_rect = None                # (x, y, w, h) 屏幕坐标

@@ -4,6 +4,7 @@ import os
 
 BASE = os.path.dirname(os.path.abspath(SPEC))
 TILE_DIR = os.path.join(BASE, "assets", "tiles_real")
+ICON_DIR = os.path.join(BASE, "assets", "icon.ico")
 
 # 精简：打包时剔除用不到的大文件
 def _keep(entry):
@@ -20,6 +21,8 @@ a = Analysis(
     binaries=[],
     datas=[
         (TILE_DIR, os.path.join("assets", "tiles_real")),
+        (os.path.join(BASE, "assets", "icon.png"), os.path.join("assets", "icon.png")),
+        (os.path.join(BASE, "assets", "icon.ico"), os.path.join("assets", "icon.ico")),
     ],
     hiddenimports=[
         "PIL", "PIL.Image", "PIL.ImageTk", "PIL.ImageGrab",
@@ -54,6 +57,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=ICON_DIR,
 )
 coll = COLLECT(
     exe,

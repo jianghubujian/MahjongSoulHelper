@@ -1,5 +1,7 @@
 ﻿# 雀魂 · 打牌检讨助手（MahjongSoulHelper）
 
+<p align="center"><img src="assets/icon.png" width="120" alt="icon"></p>
+
 <h1 align="center">⚠️ 严正声明：本项目不作任何作弊游戏为目的开发</h1>
 
 <h2 align="center"><strong>本项目不作任何作弊游戏为目的开发，仅是为了学习牌理和检讨。<br>不支持任何人利用本项目作弊。<br>禁止将本项目用于外挂、透视、自动打牌、实时报牌或任何破坏游戏公平性的用途。</strong></h2>
@@ -55,7 +57,7 @@ pyinstaller --noconfirm --clean 雀魂检讨助手.spec
 
 安卓工程在 [`android/`](android/) 目录，和桌面端共用同一套向听/进张/副露识别算法（Kotlin 重写）：
 
-1. 到本仓库的 **Releases** 页面下载 `MahjongSoulHelper_android_v1.1.0.apk`（约 26 MB，仅 arm64-v8a，悬浮球版）；
+1. 到本仓库的 **Releases** 页面下载 `MahjongSoulHelper_android_v1.1.1.apk`（约 26 MB，仅 arm64-v8a，悬浮球版）；
 2. 在手机上允许「安装未知应用」，安装 APK；
 3. 打开 App，先勾选声明区的「我已了解，我只用它复盘学习」——**声明文字已加粗加大**；
 4. 点击「开始复盘识别」：首次会依次请求
@@ -117,6 +119,8 @@ gradle assembleRelease
 ### 再次强调
 
 **本项目不作任何作弊游戏为目的开发，仅用于学习牌理和复盘检讨。不支持任何人利用本项目作弊。** 使用本项目产生的一切后果由使用者自行承担。
+
+
 
 
 
