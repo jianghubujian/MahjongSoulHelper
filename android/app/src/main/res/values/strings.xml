@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">雀魂检讨助手</string>
+    <string name="disclaimer_title">⚠️ 严正声明</string>
+    <string name="disclaimer_body">本项目不作任何作弊游戏为目的开发，仅是为了学习牌理和复盘检讨。不支持任何人利用本项目作弊。</string>
+    <string name="disclaimer_detail">本工具只截取屏幕像素用于牌效复盘：不读取/不修改游戏进程与内存、不自动打牌、不实时报牌。它在你每打一张牌之后才给评价。游戏窗口必须可见（悬浮窗同理），被切走后会提示。</string>
+    <string name="disclaimer_verify">我已了解，我只用它复盘学习</string>
+    <string name="btn_start">开始复盘识别</string>
+    <string name="btn_stop">停止</string>
+    <string name="btn_manual">手动牌效 / 吃碰评估</string>
+    <string name="perm_hint">需要“屏幕录制”权限来截取游戏画面。</string>
+    <string name="state_idle">未开始</string>
+    <string name="state_running">识别中：请把游戏窗口切到前台，保持可见</string>
+    <string name="state_stopped">已停止</string>
+</resources>

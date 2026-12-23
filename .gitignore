@@ -24,3 +24,14 @@ ref/
 /killer_mortal_gui/
 /mjai-reviewer/
 /templates/
+
+# 安卓工程构建产物
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/**/*.iml
+android/.idea/
+*.apk
+*.aab
