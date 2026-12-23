@@ -39,12 +39,17 @@
 
 ## 下载与安装
 
-到本仓库的 **Releases** 页面下载对应版本：
+下载地址：[**Releases 页面**](https://github.com/jianghubujian/MahjongSoulHelper/releases)（点进去选最新版本，展开 Assets 就能看到下方文件）。
 
 | 平台 | 文件 | 要求 |
 | --- | --- | --- |
 | Windows | `MahjongSoulHelper_v1.1.1_win64.zip`（约 53 MB） | Windows 10/11 x64 |
 | Android | `MahjongSoulHelper_android_v1.1.1.apk`（约 26 MB） | Android 7.0+，arm64-v8a |
+
+> 也可以直接点这些直达链接（最新版本 v1.1.1）：
+> - Windows：[MahjongSoulHelper_v1.1.1_win64.zip](https://github.com/jianghubujian/MahjongSoulHelper/releases/download/v1.1.1/MahjongSoulHelper_v1.1.1_win64.zip)
+> - Android：[MahjongSoulHelper_android_v1.1.1.apk](https://github.com/jianghubujian/MahjongSoulHelper/releases/download/v1.1.1/MahjongSoulHelper_android_v1.1.1.apk)
+> - 版本历史与更新说明：[全部 Releases](https://github.com/jianghubujian/MahjongSoulHelper/releases)
 
 ### Windows 端
 
@@ -149,3 +154,4 @@ gradle assembleRelease
 ### 再次强调
 
 **本项目不做任何以作弊游戏为目的的开发，仅用于学习牌理和复盘检讨。不支持任何人利用本项目作弊。** 使用本项目产生的一切后果由使用者自行承担。
+
