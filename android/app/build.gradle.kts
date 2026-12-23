@@ -11,8 +11,8 @@ android {
         applicationId = "com.mahjongsoul.helper"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 只打 arm64：OpenCV 的 x86/armeabi .so 体积很大，真机都是 arm64-v8a
         ndk {
@@ -57,5 +57,8 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.5.2")
     androidTestImplementation("androidx.test:core:1.5.0")
 }
+
+
+
 
 

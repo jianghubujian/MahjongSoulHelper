@@ -7,8 +7,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.media.ImageReader
 import android.media.projection.MediaProjection
@@ -18,20 +19,27 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
+import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 前台服务：持有 MediaProjection 截屏 + 在游戏上方显示一个可拖动的复盘侧栏。
- * 只在“打出一张牌后”给结论（复盘口径），不做实时报牌。
+ * 前台服务：MediaProjection 截屏 + 悬浮球 + 悬浮小窗。
+ *
+ * 交互：屏幕上有一个悬浮球，点一下展开一个小窗，窗里实时记录每一次
+ * 切牌 / 吃 / 碰 / 杠的评价（最优、最差、向听、进张）。再点悬浮球收起。
+ * 口径是“打完之后才判”，不做实时报牌。
  */
 class OverlayService : Service() {
 
@@ -45,6 +53,13 @@ class OverlayService : Service() {
         private const val POLL_MS = 1300L
     }
 
+    private data class Rec(
+        val title: String,
+        val verdict: String,
+        val detail: String,
+        val good: Boolean?  // true 好 / false 差 / null 中性
+    )
+
     private var projection: MediaProjection? = null
     private var imageReader: ImageReader? = null
     private val worker = Executors.newSingleThreadExecutor()
@@ -52,15 +67,21 @@ class OverlayService : Service() {
     private val running = AtomicBoolean(false)
     private val busy = AtomicBoolean(false)
 
-    private var overlayView: View? = null
     private lateinit var wm: WindowManager
+
+    // 悬浮球
+    private var ballView: View? = null
+    private var ballParams: WindowManager.LayoutParams? = null
+
+    // 悬浮小窗
+    private var panelView: View? = null
     private var panelParams: WindowManager.LayoutParams? = null
-
     private var tvTiles: TextView? = null
-    private var tvVerdict: TextView? = null
-    private var tvOptions: TextView? = null
+    private var recordsBox: LinearLayout? = null
+    private var recordsScroll: ScrollView? = null
+    private var panelOpen = false
 
-    // 识别状态（只在 worker 线程访问）
+    // 识别状态（worker 线程访问）
     private var lastN = 0
     private var lastHand14: List<String>? = null
     private var lastConcealed: List<String> = emptyList()
@@ -68,7 +89,7 @@ class OverlayService : Service() {
     private var prevMeldSig: List<List<String>> = emptyList()
     private var screenW = 0
     private var screenH = 0
-    private val records = ArrayList<String>()
+    private val records = ArrayList<Rec>()
     private val prefs by lazy { getSharedPreferences("records", MODE_PRIVATE) }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -129,6 +150,8 @@ class OverlayService : Service() {
             .build()
     }
 
+    // ---------------------------------------------------------------- 截屏
+
     private fun startProjection(resultCode: Int, data: Intent) {
         if (running.get()) return
         val mpm = getSystemService(MediaProjectionManager::class.java)
@@ -153,7 +176,7 @@ class OverlayService : Service() {
             reader.surface, null, main
         )
         running.set(true)
-        showOverlay()
+        showBall()
         main.post(schedulePoll())
     }
 
@@ -191,19 +214,19 @@ class OverlayService : Service() {
         }
     }
 
-    /** 识别状态机：与桌面版 GUI 的 _poll 保持一致。 */
+    // ---------------------------------------------------------------- 识别状态机
+
     private fun processSnapshot(snap: ScreenRecognizer.Snapshot) {
         val labels = snap.handLabels
         val n = snap.handCount
         if (snap.meldGroups.isNotEmpty()) lastMelds = snap.meldGroups
         else if (n >= 13) lastMelds = emptyList()
 
-        // 副露变化评估
+        // 副露变化：新增一组 → 评估这次吃/碰/杠
         val sig = lastMelds.map { it.tiles }
         if (sig != prevMeldSig) {
             if (lastMelds.isNotEmpty() && sig.size > prevMeldSig.size) {
-                val newMeld = lastMelds.last()
-                evaluateNewMeld(newMeld, prevMeldSig)
+                evaluateNewMeld(lastMelds.last(), prevMeldSig)
             }
             prevMeldSig = sig
         }
@@ -212,9 +235,7 @@ class OverlayService : Service() {
         val expectedBefore = 13 - lastMelds.size * 3
         if (lastN == expectedBefore + 1 && n == expectedBefore && lastHand14 != null) {
             val missing = missingTile(lastHand14!!, labels)
-            if (missing != null) {
-                evaluateDiscard(missing, lastHand14!!)
-            }
+            if (missing != null) evaluateDiscard(missing, lastHand14!!)
         }
         if (n == expectedBefore + 1) lastHand14 = labels
         if (n == expectedBefore) lastConcealed = labels
@@ -222,9 +243,7 @@ class OverlayService : Service() {
         main.post {
             tvTiles?.text = if (labels.isNotEmpty()) {
                 snap.note + "\n" + labels.joinToString(" ") { display(it) }
-            } else {
-                snap.note
-            }
+            } else snap.note
         }
     }
 
@@ -251,27 +270,24 @@ class OverlayService : Service() {
         val chosen = res.options.firstOrNull { it.discard == idx } ?: return
         val verdict = Analyzer.verdictFor(res, idx)
         val best = res.options.first()
-        val lines = ArrayList<String>()
-        lines.add("你打了 ${display(chosen.label)} · 第 ${res.options.indexOf(chosen) + 1}/${res.options.size} 选择")
-        lines.add("最优：${res.options.filter { it.isBest }.joinToString(" / ") { display(it.label) }} → ${best.shanten} 向听，进张 ${best.ukeire}")
-        if (chosen.isTenpai) lines.add("听：" + chosen.waitsLabels.joinToString(" ") { display(it) })
-        if (!chosen.isBest) {
-            lines.add("与最优相比：向听 ${chosen.shanten - best.shanten}，进张 ${chosen.ukeire - best.ukeire}")
+        val detail = buildString {
+            append("第 ${res.options.indexOf(chosen) + 1}/${res.options.size} 选择 · ")
+            append("最优 ")
+            append(res.options.filter { it.isBest }.joinToString("/") { display(it.label) })
+            append(" → ${best.shanten}向听 ${best.ukeire}进张")
+            if (chosen.isTenpai) append(" · 听 " + chosen.waitsLabels.joinToString(" ") { display(it) })
         }
-        val optText = res.options.take(12).joinToString("\n") { o ->
-            val mark = if (o.isBest) "★" else if (o.isWorst) "▲" else " "
-            "$mark ${display(o.label)}  ${o.shanten}向听 ${o.ukeire}张"
-        }
-        main.post {
-            tvVerdict?.text = verdict
-            tvOptions?.text = lines.joinToString("\n") + "\n\n" + optText
-        }
-        saveRecord(mapOf(
-            "discard" to chosen.label,
-            "verdict" to verdict,
-            "shanten" to chosen.shanten,
-            "ukeire" to chosen.ukeire
-        ))
+        val rec = Rec(
+            title = "你打 ${display(chosen.label)}",
+            verdict = verdict,
+            detail = detail,
+            good = when {
+                verdict == "最优" -> true
+                verdict.startsWith("最差") || verdict.startsWith("严重失误") || verdict.startsWith("失误") -> false
+                else -> null
+            }
+        )
+        addRecord(rec)
     }
 
     private fun evaluateNewMeld(newMeld: MeldVision.Group, prevMelds: List<List<String>>) {
@@ -282,26 +298,49 @@ class OverlayService : Service() {
         } catch (e: Exception) {
             null
         } ?: return
-        main.post {
-            tvVerdict?.text = r.verdict
-            tvOptions?.text = "副露评估（${r.kind} ${display(r.called)}）\n" +
-                "不鸣：${r.noCallShanten} 向听 / ${r.noCallUkeire} 进张\n" +
-                "鸣牌：打 ${display(r.callBestDiscard)} → ${r.callShanten} 向听 / ${r.callUkeire} 进张"
+        val detail = "不鸣 ${r.noCallShanten}向听 ${r.noCallUkeire}进张 · " +
+            "鸣牌打 ${display(r.callBestDiscard)} → ${r.callShanten}向听 ${r.callUkeire}进张"
+        val good = when {
+            r.deltaShanten < 0 || (r.deltaShanten == 0 && r.deltaUkeire > 0) -> true
+            r.deltaShanten > 0 || (r.deltaShanten == 0 && r.deltaUkeire < 0) -> false
+            else -> null
         }
-        saveRecord(mapOf(
-            "discard" to "${r.kind} ${r.called}",
-            "verdict" to r.verdict,
-            "shanten" to r.callShanten,
-            "ukeire" to r.callUkeire
-        ))
+        val rec = Rec(
+            title = "${r.kind} ${display(r.called)}",
+            verdict = r.verdict,
+            detail = detail,
+            good = good
+        )
+        addRecord(rec)
     }
 
-    private fun saveRecord(rec: Map<String, Any>) {
-        val line = System.currentTimeMillis().toString() + "\t" +
-            rec["discard"] + "\t" + rec["verdict"] + "\t" +
-            rec["shanten"] + "\t" + rec["ukeire"]
-        records.add(line)
-        prefs.edit().putString("recent", records.takeLast(200).joinToString("\n")).apply()
+    /** 记录 + 实时写进小窗（worker 线程调用，UI 用 main.post）。 */
+    private fun addRecord(rec: Rec) {
+        records.add(rec)
+        prefs.edit().putString(
+            "recent",
+            records.takeLast(200).joinToString("\n") { "${it.title}\t${it.verdict}\t${it.detail}" }
+        ).apply()
+        main.post { appendRecordRow(rec) }
+    }
+
+    private fun appendRecordRow(rec: Rec) {
+        val box = recordsBox ?: return
+        if (box.childCount > 300) box.removeViewAt(0)
+        val tv = TextView(this).apply {
+            text = "${rec.title} · ${rec.verdict}\n${rec.detail}"
+            textSize = 12f
+            setTextColor(
+                when (rec.good) {
+                    true -> Color.parseColor("#5FD38D")
+                    false -> Color.parseColor("#FF7B72")
+                    else -> Color.parseColor("#C9D6E3")
+                }
+            )
+            setPadding(0, 6, 0, 6)
+        }
+        box.addView(tv)
+        recordsScroll?.post { recordsScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun display(label: String): String {
@@ -313,18 +352,113 @@ class OverlayService : Service() {
         }
     }
 
-    // ---------------- 悬浮侧栏 ----------------
-    private fun showOverlay() {
-        if (overlayView != null) return
-        val view = LayoutInflater.from(this).inflate(R.layout.overlay_panel, null)
-        overlayView = view
-        tvTiles = view.findViewById(R.id.ovTiles)
-        tvVerdict = view.findViewById(R.id.ovVerdict)
-        tvOptions = view.findViewById(R.id.ovOptions)
-        view.findViewById<Button>(R.id.ovClose).setOnClickListener { stopSelf() }
+    // ---------------------------------------------------------------- 悬浮球
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun showBall() {
+        if (ballView != null) return
+        if (screenW == 0) {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            screenW = dm.widthPixels; screenH = dm.heightPixels
+        }
+        val size = dp(52)
+        val ball = TextView(this).apply {
+            text = "检"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            background = ContextCompat.getDrawable(this@OverlayService, R.drawable.overlay_ball)
+            elevation = dp(6).toFloat()
+        }
         val params = WindowManager.LayoutParams(
-            (280 * resources.displayMetrics.density).toInt(),
+            size, size,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = screenW - size - dp(8)
+            y = (screenH * 0.28f).toInt()
+        }
+        ballView = ball
+        ballParams = params
+        wm.addView(ball, params)
+
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f; var downY = 0f; var origX = 0; var origY = 0; var dragged = false
+        ball.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY
+                    origX = params.x; origY = params.y
+                    dragged = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - downX).toInt()
+                    val dy = (e.rawY - downY).toInt()
+                    if (!dragged && (Math.abs(dx) > slop || Math.abs(dy) > slop)) dragged = true
+                    if (dragged) {
+                        params.x = (origX + dx).coerceIn(0, maxOf(0, screenW - size))
+                        params.y = (origY + dy).coerceIn(0, maxOf(0, screenH - size))
+                        wm.updateViewLayout(v, params)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragged) togglePanel()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun removeBall() {
+        ballView?.let { try { wm.removeView(it) } catch (e: Exception) {} }
+        ballView = null
+        ballParams = null
+    }
+
+    // ---------------------------------------------------------------- 悬浮小窗
+
+    private fun togglePanel() {
+        if (panelOpen) {
+            hidePanel()
+        } else {
+            showPanel()
+        }
+    }
+
+    private fun showPanel() {
+        if (panelView != null) return
+        if (screenW == 0) {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            screenW = dm.widthPixels; screenH = dm.heightPixels
+        }
+        val view = LayoutInflater.from(this).inflate(R.layout.overlay_panel, null)
+        panelView = view
+        tvTiles = view.findViewById(R.id.ovTiles)
+        recordsBox = view.findViewById(R.id.ovRecords)
+        recordsScroll = view.findViewById(R.id.ovScroll)
+        view.findViewById<Button>(R.id.ovClose).setOnClickListener { hidePanel() }
+        view.findViewById<Button>(R.id.ovExit).setOnClickListener { stopSelf() }
+
+        // 把已产生的记录先全部画出来，保证收起再展开也不丢
+        recordsBox?.removeAllViews()
+        for (r in records) appendRecordRow(r)
+
+        val width = minOf(dp(310), (screenW * 0.92f).toInt())
+        val params = WindowManager.LayoutParams(
+            width,
             WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -333,39 +467,52 @@ class OverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = 8
-            y = 120
+            gravity = Gravity.TOP or Gravity.START
+            val bx = ballParams?.x ?: (screenW - width)
+            val by = ballParams?.y ?: dp(120)
+            x = (bx).coerceIn(0, maxOf(0, screenW - width))
+            y = (by + dp(56)).coerceIn(0, maxOf(0, screenH - dp(200)))
         }
         panelParams = params
         wm.addView(view, params)
 
-        // 拖动
-        var downX = 0f; var downY = 0f; var origX = 0; var origY = 0
-        view.setOnTouchListener { v, e ->
-            when (e.action) {
+        // 按住顶部标题条拖动
+        val title = view.findViewById<View>(R.id.ovTitle)
+        var dx0 = 0f; var dy0 = 0f; var ox = 0; var oy = 0
+        val drag: View.OnTouchListener = View.OnTouchListener { _, e ->
+            when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX; downY = e.rawY
-                    origX = params.x; origY = params.y
-                    false
+                    dx0 = e.rawX; dy0 = e.rawY
+                    ox = params.x; oy = params.y
+                    true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = origX + (downX - e.rawX).toInt()
-                    params.y = origY + (e.rawY - downY).toInt()
+                    params.x = ox + (e.rawX - dx0).toInt()
+                    params.y = oy + (e.rawY - dy0).toInt()
                     wm.updateViewLayout(view, params)
                     true
                 }
                 else -> false
             }
         }
+        title.setOnTouchListener(drag)
+
+        panelOpen = true
     }
 
-    private fun removeOverlay() {
-        overlayView?.let {
-            try { wm.removeView(it) } catch (e: Exception) {}
-        }
-        overlayView = null
-        tvTiles = null; tvVerdict = null; tvOptions = null
+    private fun hidePanel() {
+        val v = panelView ?: return
+        try { wm.removeView(v) } catch (e: Exception) {}
+        panelView = null
+        tvTiles = null
+        recordsBox = null
+        recordsScroll = null
+        panelOpen = false
+    }
+
+    private fun removeOverlays() {
+        hidePanel()
+        removeBall()
     }
 
     private fun cleanupCapture() {
@@ -374,7 +521,7 @@ class OverlayService : Service() {
         imageReader = null
         try { projection?.stop() } catch (e: Exception) {}
         projection = null
-        removeOverlay()
+        removeOverlays()
         main.post { stopSelf() }
     }
 
