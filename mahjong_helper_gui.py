@@ -17,6 +17,7 @@ import ctypes
 import json
 import os
 import sys
+import time
 import tkinter as tk
 from collections import Counter
 from tkinter import ttk, filedialog, messagebox
@@ -249,14 +250,19 @@ class SidePanel(tk.Tk):
 
     # ---------------- 主循环 ----------------
     def _tick(self):
-        t0 = time.time()
         try:
+            t0 = time.time()
             if self.polling:
                 self._poll()
+            elapsed_ms = (time.time() - t0) * 1000.0
+            delay = int(max(30, POLL_MS - elapsed_ms))
         except Exception as e:
-            self.status.config(text="轮询出错: " + str(e)[:80])
-        elapsed_ms = (time.time() - t0) * 1000.0
-        delay = int(max(30, POLL_MS - elapsed_ms))
+            try:
+                self.status.config(text="轮询出错: " + str(e)[:80])
+            except Exception:
+                pass
+            delay = POLL_MS
+        # 无论本轮是否出错，都必须继续调度，否则轮询会永久停掉
         self.after(delay, self._tick)
 
     def _poll(self):
