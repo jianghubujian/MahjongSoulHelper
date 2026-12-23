@@ -340,9 +340,12 @@ class SidePanel(tk.Tk):
             self.last_hand_text = " ".join(display_label(x) for x in labels)
             self.hand_view.config(text=self.last_hand_text)
             if self.last_melds:
+                parts = []
+                for m in self.last_melds:
+                    tag = "杠" if m.get("kan") else m.get("kind", "副露")
+                    parts.append(tag + " [" + " ".join(display_label(x) for x in m["tiles"]) + "]")
                 self.hand_view.config(text=self.last_hand_text + "  |  副露: " +
-                                      "  ".join("[" + " ".join(display_label(x) for x in m["tiles"]) + "]"
-                                                for m in self.last_melds))
+                                      "  ".join(parts))
 
         # 4) 检测“打出一张”
         new_discard = None

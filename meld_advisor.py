@@ -133,6 +133,41 @@ def _white_blocks(region_bgr, min_area=350, min_side=22, max_side=220):
     return out
 
 
+def _back_blocks(region_bgr, ref_w, ref_h, min_area=150):
+    """牌背块（暗杠的背面、加杠叠放的那张也可能是背）。
+
+    雀魂的牌背是带纹样的有色面（绿/蓝），不是白牌面；用高饱和 + 尺寸接近
+    牌面来筛，配合“必须紧邻某张已识别牌面”的约束避免把桌布误当牌背。
+    """
+    hsv = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2HSV)
+    sat = ((hsv[:, :, 1] > 70) & (hsv[:, :, 2] > 45) & (hsv[:, :, 2] < 245)).astype(np.uint8) * 255
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    sat = cv2.morphologyEx(sat, cv2.MORPH_CLOSE, k, iterations=1)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(sat, 8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, a = stats[i]
+        if a < min_area:
+            continue
+        if not (0.45 * ref_w <= w <= 1.5 * ref_w and 0.45 * ref_h <= h <= 1.5 * ref_h):
+            continue
+        out.append((int(x), int(y), int(w), int(h)))
+    return out
+
+
+def _near_face(back_box, face_boxes, ref_w, ref_h):
+    """牌背块是否紧挨着某张牌面（横向相邻、纵向重叠）。"""
+    bx, by, bw, bh = back_box
+    bcx, bcy = bx + bw / 2.0, by + bh / 2.0
+    for (fx, fy, fw, fh) in face_boxes:
+        fcx, fcy = fx + fw / 2.0, fy + fh / 2.0
+        dx = abs(bcx - fcx)
+        dy = abs(bcy - fcy)
+        if dx < ref_w * 1.7 and dy < ref_h * 0.8:
+            return True
+    return False
+
+
 def _adjacent(a, b):
     ax, ay, aw, ah = a
     bx, by, bw, bh = b
@@ -163,7 +198,12 @@ def _valid_group(labels):
 
 
 def recognize_melds(rgb, hand_rect=None, min_score=0.45):
-    """识别自家副露。返回 [{"kind","tiles","sideways"}]（sideways = 横置牌的下标，-1 未知）。"""
+    """识别自家副露。返回 [{"kind","tiles","sideways"}]（sideways = 横置牌的下标，-1 未知）。
+
+    杠（明杠/暗杠/加杠）按“碰”输出并附 "kan": True，tiles 取 3 张同牌：
+    牌效计算里碰和杠占用的一手副露组数相同、暗手可用张数也相同（13-3*组数），
+    所以按碰处理不会把向听算错；4 张同牌组会被压缩成 3 张。
+    """
     if rgb is None or rgb.size == 0:
         return []
     h, w = rgb.shape[:2]
@@ -204,6 +244,23 @@ def recognize_melds(rgb, hand_rect=None, min_score=0.45):
     if not hits:
         return []
 
+    # 暗杠/加杠里的牌背没有牌面文字，先在已有牌面附近补“背面占位块”，
+    # 再由同组同牌补齐成 3/4 张。
+    refw = float(np.median([h["box"][2] for h in hits]))
+    refh = float(np.median([h["box"][3] for h in hits]))
+    face_boxes = [h["box"] for h in hits]
+    for bb in _back_blocks(region, refw, refh):
+        # _back_blocks 返回的是 region 局部坐标，牌面 box 已偏移到整图坐标
+        bb_full = (bb[0] + x1, bb[1] + y1, bb[2], bb[3])
+        if not _near_face(bb_full, face_boxes, refw, refh):
+            continue
+        cx, cy = bb_full[0] + bb_full[2] / 2.0, bb_full[1] + bb_full[3] / 2.0
+        if any(abs(cx - (f[0] + f[2] / 2.0)) < f[2] * 0.55 and
+               abs(cy - (f[1] + f[3] / 2.0)) < f[3] * 0.55 for f in face_boxes):
+            continue
+        hits.append({"label": None, "score": 0.0, "box": bb_full,
+                     "sideways": bb_full[2] > bb_full[3] * 1.12, "back": True})
+
     # 副露组是画面里连续相邻的几张牌：按 x 排序后找“合法副露”的连续窗口
     hits.sort(key=lambda t: (t["box"][0], t["box"][1]))
     # 相邻两张的中心距离不能太远（同一组内）
@@ -221,22 +278,38 @@ def recognize_melds(rgb, hand_rect=None, min_score=0.45):
                              for k in range(size - 1))
                 if not ok_adj:
                     continue
-                labels = [t["label"] for t in window]
-                kind = _valid_group(labels)
+                known = [t["label"] for t in window if not t.get("back")]
+                if not known:
+                    continue
+                kind = _valid_group(known + [known[0]] * (size - len(known)))
                 if kind is not None:
-                    matched = (window, kind)
+                    matched = (window, known, kind)
                     break
         if matched is None:
             i += 1
             continue
-        window, kind = matched
+        window, known, kind = matched
+        tiles = list(known)
+        # 杠统一按碰输出（杠视为碰），tiles 保持 3 张
+        is_kan = kind == "杠" or any(t.get("back") for t in window)
+        if is_kan and len(tiles) < 3:
+            tiles = tiles + [tiles[0]] * (3 - len(tiles))
+        tiles = tiles[:3]
         side = [k for k, t in enumerate(window) if t["sideways"]]
-        groups.append({
-            "kind": kind,
-            "tiles": [t["label"] for t in window],
-            "sideways": side[0] if side else -1,
+        # 横置牌若落在被截掉的位置，按同牌索引就近处理
+        side_idx = side[0] if side else -1
+        if side_idx >= len(tiles):
+            same = [k for k, lb in enumerate(tiles) if _norm_label(lb) == _norm_label(window[side_idx]["label"])]
+            side_idx = same[0] if same else -1
+        grp = {
+            "kind": "碰",
+            "tiles": tiles,
+            "sideways": side_idx,
             "boxes": [t["box"] for t in window],
-        })
+        }
+        if is_kan:
+            grp["kan"] = True
+        groups.append(grp)
         i += len(window)
     return groups
 
