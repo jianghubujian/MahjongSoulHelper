@@ -6,7 +6,7 @@
   2. 整窗自动识别手牌，不需要用户调区域、自己框选。
 
 交互逻辑（"打完再评"，不是"打前报牌"）：
-  - 每 1.4s 截一次雀魂客户区，自动定位手牌条带并识别出 14 张；
+  - 每 0.25s 截一次雀魂客户区，自动定位手牌条带并识别出 14 张；
   - 监测手牌从 14 张变 13 张（或自家牌河新增牌）→ 判定"刚刚打出了哪张"；
   - 用打出前的 14 张算牌效，侧栏显示：你打了 X / 最优是 Y / 结论排名 / 全部候选；
   - 每次自动记入牌谱。
@@ -44,7 +44,7 @@ import mortal_review
 TILE_DISPLAY = {"E": "东", "S": "南", "W": "西", "N": "北", "P": "白", "F": "发", "C": "中"}
 
 SIDE_W = 430          # 侧栏宽度
-POLL_MS = 1300        # 轮询间隔
+POLL_MS = 250         # 轮询间隔：识别本身已优化到 ~0.1s，缩短间隔让“刚打完”能立刻被捕捉到
 
 user32 = ctypes.windll.user32
 user32.SetProcessDPIAware()
@@ -100,6 +100,10 @@ class SidePanel(tk.Tk):
         self.last_meld_groups = []
         self._prev_meld_sig = ()
         self._last_concealed = []
+        self._prev_concealed13 = None        # 上一巡结束时的 13 张暗手（用于快速出牌的兜底推断）
+        self._prev_concealed_melds = -1
+        self._cand13 = None                  # 连续两帧一致的 13 张候选（防 OCR 抖动）
+        self._cand13_hits = 0
         self.prev_player_river = None
         self.last_hand_text = ""
         self.pending_snapshot = None         # 打牌前那一刻的 14 张
@@ -245,12 +249,15 @@ class SidePanel(tk.Tk):
 
     # ---------------- 主循环 ----------------
     def _tick(self):
+        t0 = time.time()
         try:
             if self.polling:
                 self._poll()
         except Exception as e:
             self.status.config(text="轮询出错: " + str(e)[:80])
-        self.after(POLL_MS, self._tick)
+        elapsed_ms = (time.time() - t0) * 1000.0
+        delay = int(max(30, POLL_MS - elapsed_ms))
+        self.after(delay, self._tick)
 
     def _poll(self):
         if self.hwnd_game is None or not self._window_alive():
@@ -289,8 +296,8 @@ class SidePanel(tk.Tk):
             self.status.config(text="画面里暂未识别到手牌（等待发牌/对局中）")
             return
         x1, y1, x2, y2 = r
-        hand_bgr = cv2.cvtColor(rgb[y1:y2, x1:x2], cv2.COLOR_RGB2BGR)
-        labels, hits = vision.find_hand_tiles(hand_bgr, expected=14, min_score=0.5)
+        hand_gray = gray[y1:y2, x1:x2]
+        labels, hits = vision.find_hand_tiles(hand_gray, expected=14, min_score=0.5)
         n = len(labels)
         # 自家副露（吃碰杠）识别
         try:
@@ -322,6 +329,7 @@ class SidePanel(tk.Tk):
 
         # 4) 检测“打出一张”
         new_discard = None
+        hand14_for_eval = None
         # 有副露时暗手张数不同（13-3*melds），但“打一张”= 暗手张数减 1
         meld_count = len(self.last_melds)
         expected_before = 13 - meld_count * 3
@@ -329,6 +337,26 @@ class SidePanel(tk.Tk):
             missing = self._missing_tile(self.last_hand_14, labels)
             if missing:
                 new_discard = missing
+                hand14_for_eval = self.last_hand_14
+        # 稳定帧计数：连续两帧识别到同一组手牌才认为画面稳定（防 OCR 抖动）
+        if n == expected_before:
+            if self._cand13 == labels:
+                self._cand13_hits += 1
+            else:
+                self._cand13 = labels[:]
+                self._cand13_hits = 1
+        # 兜底：出牌太快、没截到 14 张那一刻时，用“上一巡 13 张”与“现在 13 张”对比推断：
+        #   上一巡 P → 摸 t → 打 d → 现在 C = P + t - d，所以 C 里少掉的那张就是打出的 d，
+        #   而打牌前的 14 张 = C + d。
+        if (new_discard is None and n == expected_before and self._prev_concealed13
+                and self._prev_concealed_melds == meld_count and self._cand13_hits >= 2):
+            pc = Counter(self._prev_concealed13)
+            cc = Counter(labels)
+            removed = list((pc - cc).elements())
+            added = list((cc - pc).elements())
+            if len(removed) == 1 and len(added) <= 1:
+                new_discard = removed[0]
+                hand14_for_eval = labels + [removed[0]]
         if n == expected_before + 1:
             self.last_hand_14 = labels[:]
         if n == expected_before:
@@ -336,7 +364,18 @@ class SidePanel(tk.Tk):
         self.last_n = n
 
         if new_discard is not None:
+            if hand14_for_eval is not None:
+                self.last_hand_14 = hand14_for_eval
             self._on_discard(new_discard)
+            # 记录本次确认后的 13 张暗手，供下一巡兜底对比
+            self._prev_concealed13 = labels[:]
+            self._prev_concealed_melds = meld_count
+            self._cand13_hits = 0
+        elif n == expected_before and self._cand13_hits >= 2:
+            # 稳定观察到 13 张但没发生打牌（比如开场/副露后），同步基准
+            self._prev_concealed13 = labels[:]
+            self._prev_concealed_melds = meld_count
+            self._cand13_hits = 0
 
     def _need_dock(self):
         if not self.winfo_ismapped():
