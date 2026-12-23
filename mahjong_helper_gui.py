@@ -140,6 +140,12 @@ class SidePanel(tk.Tk):
             w.bind("<Button-1>", self._start_drag)
             w.bind("<B1-Motion>", self._on_drag)
 
+        # 状态栏直接放在标题下面：之前放在最底部，780 高的窗口把它挤出了可视区，
+        # 用户看不到“没找到窗口 / 识别到几张手牌”，会以为工具坏了。
+        self.status = tk.Label(wrap, text="等待雀魂窗口…", bg="#1b2027", fg="#ffd166",
+                               font=("Microsoft YaHei UI", 9), anchor="w", padx=10, pady=3)
+        self.status.pack(fill="x")
+
         # 最近一手：结论
         tk.Label(wrap, text="这一手打得怎么样", bg="#111418", fg="#8fa4ba",
                  font=("Microsoft YaHei UI", 9), anchor="w", padx=10, pady=4).pack(fill="x")
@@ -150,13 +156,13 @@ class SidePanel(tk.Tk):
                                      font=("Microsoft YaHei UI", 11), anchor="w", padx=10)
         self.played_label.pack(fill="x", pady=(2, 6))
 
-        self.card = tk.Text(wrap, height=7, bg="#171c22", fg="#dbe6f0", relief="flat",
+        self.card = tk.Text(wrap, height=5, bg="#171c22", fg="#dbe6f0", relief="flat",
                             font=("Microsoft YaHei UI", 10), wrap="word", padx=8, pady=6)
         self.card.pack(fill="x", padx=8)
 
         tk.Label(wrap, text="全部候选（打牌前那 14 张）", bg="#111418", fg="#8fa4ba",
                  font=("Microsoft YaHei UI", 9), anchor="w", padx=10, pady=4).pack(fill="x")
-        self.options = tk.Text(wrap, height=13, bg="#0f1318", fg="#c9d6e3", relief="flat",
+        self.options = tk.Text(wrap, height=9, bg="#0f1318", fg="#c9d6e3", relief="flat",
                                font=("Consolas", 9), wrap="none", padx=8, pady=6)
         self.options.pack(fill="x", padx=8)
 
@@ -171,7 +177,7 @@ class SidePanel(tk.Tk):
                  font=("Microsoft YaHei UI", 9), anchor="w", padx=10, pady=4).pack(fill="x")
         lf = tk.Frame(wrap, bg="#0f1318")
         lf.pack(fill="both", expand=True, padx=8, pady=(0, 4))
-        self.tree = ttk.Treeview(lf, columns=("t", "d", "v"), show="headings", height=7,
+        self.tree = ttk.Treeview(lf, columns=("t", "d", "v"), show="headings", height=5,
                                  style="Side.Treeview")
         self.tree.heading("t", text="时间")
         self.tree.heading("d", text="打出")
@@ -201,10 +207,6 @@ class SidePanel(tk.Tk):
         self.call_entry.pack(side="left", padx=2)
         tk.Button(callbar, text="评估吃碰", command=self._eval_call_clicked, bg="#1e2731", fg="#cfe2ff",
                   relief="flat", font=("Microsoft YaHei UI", 8)).pack(side="left", padx=2)
-
-        self.status = tk.Label(wrap, text="等待雀魂窗口…", bg="#111418", fg="#7e8d9c",
-                               font=("Microsoft YaHei UI", 8), anchor="w", padx=10, pady=2)
-        self.status.pack(fill="x")
 
         self.geometry(f"{SIDE_W}x{780}")
         self._refresh_records()

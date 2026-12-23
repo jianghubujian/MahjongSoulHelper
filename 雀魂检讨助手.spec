@@ -21,8 +21,8 @@ a = Analysis(
     binaries=[],
     datas=[
         (TILE_DIR, os.path.join("assets", "tiles_real")),
-        (os.path.join(BASE, "assets", "icon.png"), os.path.join("assets", "icon.png")),
-        (os.path.join(BASE, "assets", "icon.ico"), os.path.join("assets", "icon.ico")),
+        (os.path.join(BASE, "assets", "icon.png"), "assets"),
+        (os.path.join(BASE, "assets", "icon.ico"), "assets"),
     ],
     hiddenimports=[
         "PIL", "PIL.Image", "PIL.ImageTk", "PIL.ImageGrab",
