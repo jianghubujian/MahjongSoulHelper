@@ -211,12 +211,19 @@ class SidePanel(tk.Tk):
 
     # ---------------- 窗口跟随 ----------------
     def _find_game(self):
-        wins = screen_capture.list_windows()
-        if not wins:
+        win = screen_capture.find_game_window()
+        if not win:
             return None
-        # 选面积最大的（雀魂主窗口）
-        wins.sort(key=lambda w: w[3][2] * w[3][3], reverse=True)
-        return wins[0]
+        hwnd, title, pid, rect, cls = win
+        return (hwnd, title, pid, rect)
+
+    def _game_rect_now(self):
+        """实时读取游戏窗口客户区（窗口移动/缩放后也能拿到最新位置）。"""
+        rc = screen_capture.RECT()
+        user32.GetClientRect(self.hwnd_game, ctypes.byref(rc))
+        pt = screen_capture.POINT(0, 0)
+        user32.ClientToScreen(self.hwnd_game, ctypes.byref(pt))
+        return (pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top)
 
     def _window_alive(self):
         try:
@@ -271,19 +278,21 @@ class SidePanel(tk.Tk):
             if w:
                 self.hwnd_game, title, pid, rect = w
                 self.game_rect = rect
+                self.status.config(text="找到雀魂窗口，正在贴靠…")
             else:
                 if self.status.cget("text") != "没找到雀魂窗口":
                     self.status.config(text="没找到雀魂窗口")
-                    if self.state() != "withdrawn" and self.winfo_ismapped():
-                        pass
                 return
-        # 游戏窗口可能被移动/缩放
+        # 窗口找到了但被最小化/拖出屏幕时，截图会是黑图/0 尺寸，先提示用户切回游戏
         try:
-            rc = screen_capture.RECT()
-            user32.GetClientRect(self.hwnd_game, ctypes.byref(rc))
-            pt = screen_capture.POINT(0, 0)
-            user32.ClientToScreen(self.hwnd_game, ctypes.byref(pt))
-            self.game_rect = (pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top)
+            if screen_capture.is_minimized(self.hwnd_game) or (self.game_rect and self.game_rect[2] < 100):
+                self.status.config(text="雀魂窗口最小化了，请切回游戏窗口（不要最小化）")
+                return
+        except Exception:
+            pass
+        # 游戏窗口可能被移动/缩放：每次都重新读一次客户区矩形
+        try:
+            self.game_rect = self._game_rect_now()
         except Exception:
             pass
         if self._need_dock():
