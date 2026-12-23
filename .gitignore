@@ -1,0 +1,26 @@
+# Python 自带的虚拟环境/内嵌运行时（体积大、与平台相关，不入库）
+python/
+venv/
+.venv/
+
+# 打包产物
+build/
+dist/
+*.spec.bak
+
+# 本机临时/调试文件
+__pycache__/
+*.pyc
+*.pyo
+debug.log
+_*
+*.bak
+
+# 本地牌谱与截图样本
+records/
+ref/
+
+# 第三方参考仓库（仅开发时参考，不入库；third_party/ 下的必要文件除外）
+/killer_mortal_gui/
+/mjai-reviewer/
+/templates/
