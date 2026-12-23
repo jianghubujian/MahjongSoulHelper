@@ -60,7 +60,12 @@ object ScreenRecognizer {
         val (labels, _) = TileVision.findHandTiles(roi, ctx, expected = 14, minScore = 0.5)
         roi.release()
         val melds = try {
-            MeldVision.recognizeMelds(gray, ctx, rect)
+            val hsv = TileVision.bitmapToHsv(bitmap)
+            try {
+                MeldVision.recognizeMelds(gray, ctx, rect, hsvFull = hsv)
+            } finally {
+                hsv.release()
+            }
         } catch (e: Throwable) {
             emptyList()
         }

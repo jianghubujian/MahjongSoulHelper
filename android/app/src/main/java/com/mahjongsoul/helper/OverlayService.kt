@@ -306,7 +306,7 @@ class OverlayService : Service() {
             else -> null
         }
         val rec = Rec(
-            title = "${r.kind} ${display(r.called)}",
+            title = "${if (newMeld.kan) "杠" else r.kind} ${display(r.called)}",
             verdict = r.verdict,
             detail = detail,
             good = good

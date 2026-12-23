@@ -1,4 +1,4 @@
-﻿package com.mahjongsoul.helper
+package com.mahjongsoul.helper
 
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -152,9 +152,21 @@ object TileVision {
         return gray
     }
 
+    /** 识别暗杠/加杠的牌背需要颜色信息：单独转一份 HSV（BGR 顺序再切 HSV）。 */
+    fun bitmapToHsv(bmp: android.graphics.Bitmap): Mat {
+        val rgba = Mat()
+        Utils.bitmapToMat(bmp, rgba)
+        val rgb = Mat()
+        Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
+        val hsv = Mat()
+        Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+        rgba.release()
+        rgb.release()
+        return hsv
+    }
+
     @Suppress("unused")
     private fun unusedImportsKeeper() {
         Imgcodecs.IMREAD_GRAYSCALE
     }
 }
-

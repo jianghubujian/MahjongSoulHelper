@@ -27,7 +27,9 @@ object MeldVision {
         val kind: String,
         val tiles: List<String>,
         val sideways: Int,
-        val boxes: List<IntArray>
+        val boxes: List<IntArray>,
+        /** 杠（明杠/暗杠/加杠）：按碰输出 3 张同牌，但带此标记，UI 显示“杠”。 */
+        val kan: Boolean = false
     )
 
     private var tplCache: List<Pair<String, FloatArray>>? = null
@@ -230,6 +232,50 @@ object MeldVision {
         return (dy < mh * 0.60 && dx < mw * 1.30) || (dx < mw * 0.60 && dy < mh * 1.30)
     }
 
+    /**
+     * 牌背块（暗杠/加杠里背面朝上的那张，没有牌面文字）。
+     * 雀魂牌背是带纹样的有色面（绿/蓝），用高饱和 + 尺寸接近牌面来筛。
+     */
+    private fun backBlocks(hsvFull: Mat): List<IntArray> {
+        val h = hsvFull.rows()
+        val w = hsvFull.cols()
+        val x1 = (w * 0.66).toInt()
+        val y1 = (h * 0.58).toInt()
+        val roi = Mat(hsvFull, Rect(x1, y1, w - x1, h - y1))
+        val lo = org.opencv.core.Scalar(0.0, 70.0, 45.0)
+        val hi = org.opencv.core.Scalar(179.0, 255.0, 245.0)
+        val mask = Mat()
+        Core.inRange(roi, lo, hi, mask)
+        val k = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
+        Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_CLOSE, k)
+        val labels = Mat()
+        val stats = Mat()
+        val centroids = Mat()
+        val n = Imgproc.connectedComponentsWithStats(mask, labels, stats, centroids, 8, CvType.CV_32S)
+        val out = ArrayList<IntArray>()
+        for (i in 1 until n) {
+            val x = stats.get(i, 0)[0].toInt()
+            val y = stats.get(i, 1)[0].toInt()
+            val bw = stats.get(i, 2)[0].toInt()
+            val bh = stats.get(i, 3)[0].toInt()
+            val area = stats.get(i, 4)[0].toInt()
+            if (area < 150) continue
+            out.add(intArrayOf(x + x1, y + y1, bw, bh))
+        }
+        return out
+    }
+
+    private fun nearFace(back: IntArray, faces: List<IntArray>, refW: Double, refH: Double): Boolean {
+        val bcx = back[0] + back[2] / 2.0
+        val bcy = back[1] + back[3] / 2.0
+        for (f in faces) {
+            val fcx = f[0] + f[2] / 2.0
+            val fcy = f[1] + f[3] / 2.0
+            if (abs(bcx - fcx) < refW * 1.7 && abs(bcy - fcy) < refH * 0.8) return true
+        }
+        return false
+    }
+
     private fun normLabel(lb: String): String =
         if (lb.endsWith("r") && lb.length == 3) lb.substring(0, 2) else lb
 
@@ -246,7 +292,8 @@ object MeldVision {
     }
 
     /** 识别自家副露。handRect = (x1,y1,x2,y2) 为手牌区，可从副露候选里排除。 */
-    fun recognizeMelds(grayFull: Mat, ctx: Context, handRect: IntArray?, minScore: Double = 0.45): List<Group> {
+    fun recognizeMelds(grayFull: Mat, ctx: Context, handRect: IntArray?, minScore: Double = 0.45,
+                       hsvFull: Mat? = null): List<Group> {
         if (grayFull.empty()) return emptyList()
         val candidates = ArrayList<IntArray>()
         for (b in whiteBlocks(grayFull)) {
@@ -271,7 +318,8 @@ object MeldVision {
             }
             if (!dup) kept.add(b)
         }
-        data class Hit(val label: String, val score: Double, val box: IntArray, val sideways: Boolean)
+        data class Hit(val label: String?, val score: Double, val box: IntArray, val sideways: Boolean,
+                       val back: Boolean = false)
         val hits = ArrayList<Hit>()
         for (b in kept) {
             val crop = Mat(grayFull, Rect(b[0], b[1], b[2], b[3]))
@@ -281,25 +329,57 @@ object MeldVision {
             hits.add(Hit(label, score, b, b[2] > b[3] * 1.12))
         }
         if (hits.isEmpty()) return emptyList()
+        // 牌背占位块：只在已有牌面附近补，避免把桌布当牌背
+        if (hsvFull != null && !hsvFull.empty()) {
+            val sortedW = hits.map { it.box[2] }.sorted()
+            val sortedH = hits.map { it.box[3] }.sorted()
+            val refW = sortedW[sortedW.size / 2].toDouble()
+            val refH = sortedH[sortedH.size / 2].toDouble()
+            val faces = hits.map { it.box }
+            for (bb in backBlocks(hsvFull)) {
+                if (bb[2] < 0.45 * refW || bb[2] > 1.5 * refW) continue
+                if (bb[3] < 0.45 * refH || bb[3] > 1.5 * refH) continue
+                if (!nearFace(bb, faces, refW, refH)) continue
+                val cx = bb[0] + bb[2] / 2.0
+                val cy = bb[1] + bb[3] / 2.0
+                val dup = faces.any {
+                    abs(cx - (it[0] + it[2] / 2.0)) < it[2] * 0.55 &&
+                        abs(cy - (it[1] + it[3] / 2.0)) < it[3] * 0.55
+                }
+                if (dup) continue
+                hits.add(Hit(null, 0.0, bb, bb[2] > bb[3] * 1.12, back = true))
+            }
+        }
         hits.sortWith(compareBy({ it.box[0] }, { it.box[1] }))
         val out = ArrayList<Group>()
         var i = 0
         while (i < hits.size) {
-            var matched: Pair<List<Hit>, String>? = null
+            var matched: Triple<List<Hit>, List<String>, String>? = null
             for (size in listOf(4, 3)) {
                 if (i + size <= hits.size) {
                     val window = hits.subList(i, i + size)
                     val okAdj = (0 until size - 1).all { adjacent(window[it].box, window[it + 1].box) }
                     if (!okAdj) continue
-                    val labels = window.map { it.label }
-                    val kind = validGroup(labels)
-                    if (kind != null) { matched = window.toList() to kind; break }
+                    val known = window.mapNotNull { it.label }
+                    if (known.isEmpty()) continue
+                    val padded = if (known.size < size) known + List(size - known.size) { known[0] } else known
+                    val kind = validGroup(padded)
+                    if (kind != null) { matched = Triple(window.toList(), known, kind); break }
                 }
             }
             if (matched == null) { i++; continue }
-            val (window, kind) = matched
+            val (window, known, kind) = matched
+            val isKan = kind == "杠" || window.any { it.back }
+            var tiles = known.toMutableList()
+            if (isKan && tiles.size < 3) tiles = (tiles + List(3 - tiles.size) { tiles[0] }).toMutableList()
+            tiles = tiles.take(3).toMutableList()
             val side = window.indexOfFirst { it.sideways }
-            out.add(Group(kind, window.map { it.label }, side, window.map { it.box }))
+            var sideIdx = side
+            if (sideIdx >= tiles.size) {
+                val sidLabel = window.getOrNull(sideIdx)?.label
+                sideIdx = tiles.indexOfFirst { sidLabel != null && normLabel(it) == normLabel(sidLabel) }
+            }
+            out.add(Group(if (isKan) "杠" else kind, tiles, sideIdx, window.map { it.box }, isKan))
             i += window.size
         }
         return out
