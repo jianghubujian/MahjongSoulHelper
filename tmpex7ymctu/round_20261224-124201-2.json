@@ -1,0 +1,18 @@
+{
+ "version": 1,
+ "round": 2,
+ "started": "2026-12-24 12:42:01",
+ "ended": "2026-12-24 12:42:01",
+ "reason": "test2",
+ "records": [
+  {
+   "hand": [
+    "1m"
+   ],
+   "discard": "3m",
+   "verdict": "最优",
+   "ts": "2026-12-24 12:42:01",
+   "round": 2
+  }
+ ]
+}

@@ -105,10 +105,13 @@ class SidePanel(tk.Tk):
         self._prev_concealed_melds = -1
         self._cand13 = None                  # 连续两帧一致的 13 张候选（防 OCR 抖动）
         self._cand13_hits = 0
+        self._meld_cand_sig = ()              # 副露连续帧确认（防结算画面/横置牌偶发误识别）
+        self._meld_cand_hits = 0
         self.prev_player_river = None
         self.last_hand_text = ""
         self.pending_snapshot = None         # 打牌前那一刻的 14 张
         self.record_book = RecordBook()
+        self._last_round_records = None
         self.polling = True
 
         self._build_ui()
@@ -310,6 +313,9 @@ class SidePanel(tk.Tk):
         # 1) 整窗自动定位手牌行
         r = auto_region.find_tile_row(gray)
         if r is None:
+            # 画面里没有手牌行：可能是结算画面/等待发牌。副露也一并清空，
+            # 否则上一局的副露会残留到下一局（表现为“打完一局副露区出错”）。
+            self._clear_round_state()
             self.status.config(text="画面里暂未识别到手牌（等待发牌/对局中）")
             return
         x1, y1, x2, y2 = r
@@ -321,11 +327,55 @@ class SidePanel(tk.Tk):
             meld_groups = meld_advisor.recognize_melds(rgb, hand_rect=(x1, y1, x2, y2))
         except Exception:
             meld_groups = []
-        if meld_groups:
-            self.last_melds = meld_groups
-        elif n >= 13:
-            # 新一局：手牌回到 13/14 张说明副露没了，清掉旧记录
-            self.last_melds = []
+
+        # 局末/结算画面：手牌区识别不出牌（n 很小）。这时如果把旧副露留着，
+        # 下一局就会拿着上一局的副露去算 expected_before=13-3*melds，越算越错。
+        if n <= 3:
+            self._finish_round_if_any("结算/等待画面")
+            self._clear_round_state()
+            self.status.config(text=f"已自动识别手牌：{n} 张（局末/结算画面，已清空副露）")
+            return
+
+        # 防“多识别出别的牌组”/残局副露：
+        # 1) 暗手满 13/14 张 = 本局没有副露（有副露时暗手只有 13-3*g 张）。
+        #    结算画面、新一局开始时副露区还残留上一局的牌，这帧不采信识别结果。
+        # 2) 手牌张数 + 3*副露组数 必须等于 13 或 14，否则说明这一帧副露/手牌
+        #    至少有一边认错（多认/漏认），这帧也不更新副露，维持上一次正确状态。
+        meld_ok = True
+        if n >= 13:
+            meld_ok = False
+            meld_groups = []
+            new_hand = (self.last_melds or self._meld_cand_sig
+                        or (self.last_n and self.last_n < 13))
+            if new_hand:
+                self._finish_round_if_any("新一局（暗手恢复到 13/14 张）")
+            if new_hand:
+                self.last_melds = []
+                self._prev_meld_sig = ()
+                self._meld_cand_sig = ()
+                self._meld_cand_hits = 0
+                self.last_hand_text = " ".join(display_label(x) for x in labels)
+                self.hand_view.config(text=self.last_hand_text)
+        else:
+            allowed = {g for t in (13, 14) if t >= n and (t - n) % 3 == 0 for g in [(t - n) // 3]}
+            if meld_groups and len(meld_groups) not in allowed:
+                meld_ok = False
+
+        # 副露识别要连续两帧一致才采信：避免横置牌/结算阴影偶发误识别
+        # 把上一局或上一巡的副露替换掉。
+        if meld_ok:
+            meld_sig = tuple(tuple(m["tiles"]) for m in meld_groups)
+            if meld_sig != self._meld_cand_sig:
+                self._meld_cand_sig = meld_sig
+                self._meld_cand_hits = 1
+            else:
+                self._meld_cand_hits += 1
+            if self._meld_cand_hits >= 2:
+                if meld_groups:
+                    self.last_melds = meld_groups
+                elif n < 13:
+                    # 副露区真的空了（但手牌不足 13 张）→ 清掉
+                    self.last_melds = []
         self.status.config(text=f"已自动识别手牌：{n} 张" + (f" · 副露 {len(self.last_melds)} 组" if self.last_melds else ""))
 
         # 2) 副露变化检测（要在覆盖 _last_concealed 之前做，用的是鸣牌前的暗手）
@@ -396,6 +446,37 @@ class SidePanel(tk.Tk):
             self._prev_concealed13 = labels[:]
             self._prev_concealed_melds = meld_count
             self._cand13_hits = 0
+
+    def _clear_round_state(self, keep_hand=False):
+        """清空本局的副露/手牌状态（局末、结算画面、新开一局都走这里）。"""
+        self.last_melds = []
+        self._prev_meld_sig = ()
+        self._meld_cand_sig = ()
+        self._meld_cand_hits = 0
+        self._last_concealed = []
+        self._prev_concealed13 = None
+        self._prev_concealed_melds = -1
+        self._cand13 = None
+        self._cand13_hits = 0
+        if not keep_hand:
+            self.last_hand_14 = None
+            self.last_n = 0
+            self.last_hand_text = ""
+            self.hand_view.config(text="")
+
+    def _finish_round_if_any(self, reason=""):
+        """一局结束：把本局记录单独存成 round_*.json 并重置局号。
+
+        只有本局确实记录过内容才落盘，避免发牌/等待画面反复触发产生空文件。
+        """
+        try:
+            n, path = self.record_book.finish_round(reason)
+        except Exception:
+            return
+        if n:
+            self._refresh_records()
+            who = os.path.basename(path) if path else "未写入磁盘（保留在总记录中）"
+            self.status.config(text=f"本局结束：{n} 条记录已存档 → {who}，已重置，开始新一局")
 
     def _need_dock(self):
         if not self.winfo_ismapped():

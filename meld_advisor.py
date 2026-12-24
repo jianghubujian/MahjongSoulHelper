@@ -149,21 +149,21 @@ def _back_blocks(region_bgr, ref_w, ref_h, min_area=150):
         x, y, w, h, a = stats[i]
         if a < min_area:
             continue
-        if not (0.45 * ref_w <= w <= 1.5 * ref_w and 0.45 * ref_h <= h <= 1.5 * ref_h):
+        # 牌背牌块尺寸应接近牌面（暗杠里是同一副牌），避免把桌布花纹当成牌背
+        if not (0.70 * ref_w <= w <= 1.35 * ref_w and 0.70 * ref_h <= h <= 1.35 * ref_h):
             continue
         out.append((int(x), int(y), int(w), int(h)))
     return out
 
 
 def _near_face(back_box, face_boxes, ref_w, ref_h):
-    """牌背块是否紧挨着某张牌面（横向相邻、纵向重叠）。"""
+    """牌背块是否紧贴某张牌面（同一行、紧挨着，不是隔了半个牌桌）。"""
     bx, by, bw, bh = back_box
     bcx, bcy = bx + bw / 2.0, by + bh / 2.0
     for (fx, fy, fw, fh) in face_boxes:
         fcx, fcy = fx + fw / 2.0, fy + fh / 2.0
-        dx = abs(bcx - fcx)
-        dy = abs(bcy - fcy)
-        if dx < ref_w * 1.7 and dy < ref_h * 0.8:
+        # 横向紧挨：两张牌水平中心距 ≤ 1.25 个牌宽；纵向中心偏差 ≤ 0.45 牌高
+        if abs(bcx - fcx) < ref_w * 1.25 and abs(bcy - fcy) < ref_h * 0.45:
             return True
     return False
 
@@ -241,6 +241,16 @@ def recognize_melds(rgb, hand_rect=None, min_score=0.45):
             continue
         sideways = bw > bh * 1.12
         hits.append({"label": label, "score": score, "box": box, "sideways": sideways})
+    if not hits:
+        return []
+
+    # 牌块尺寸过滤：副露牌与手牌大小接近；把明显偏小/偏大的亮块（文字、UI、桌布亮点）
+    # 按尺寸中位数剔掉。真实副露组里同一组牌尺寸差异很小。
+    med_h = float(np.median([h["box"][3] for h in hits]))
+    med_w = float(np.median([h["box"][2] for h in hits]))
+    hits = [h for h in hits
+            if 0.62 * med_h <= h["box"][3] <= 1.45 * med_h
+            and 0.60 * med_w <= h["box"][2] <= 1.60 * med_w]
     if not hits:
         return []
 

@@ -87,6 +87,10 @@ class OverlayService : Service() {
     private var lastConcealed: List<String> = emptyList()
     private var lastMelds: List<MeldVision.Group> = emptyList()
     private var prevMeldSig: List<List<String>> = emptyList()
+    private var meldCandSig: List<List<String>> = emptyList()
+    private var meldCandHits = 0
+    private var roundNo = 1
+    private val roundRecords = ArrayList<Rec>()
     private var screenW = 0
     private var screenH = 0
     private val records = ArrayList<Rec>()
@@ -219,8 +223,60 @@ class OverlayService : Service() {
     private fun processSnapshot(snap: ScreenRecognizer.Snapshot) {
         val labels = snap.handLabels
         val n = snap.handCount
-        if (snap.meldGroups.isNotEmpty()) lastMelds = snap.meldGroups
-        else if (n >= 13) lastMelds = emptyList()
+
+        // 局末/结算画面：手牌区几乎认不出牌（n 很小）。这时必须把上局的副露清掉，
+        // 否则下一局会拿上局的副露去算 expectedBefore = 13 - lastMelds.size * 3，越算越错。
+        if (n <= 3) {
+            finishRoundIfAny(snap)
+            clearRoundState()
+            main.post { tvTiles?.text = snap.note }
+            return
+        }
+
+        // 新一局/残局防串局：
+        //   暗手满 13/14 张 = 本局没有副露。结算画面、新一局开始时副露区还残留上一局的牌，
+        //   这帧不采信识别结果；同时收尾上一局（记录另存并重置局号）。
+        var meldGroups = snap.meldGroups
+        var meldOk = true
+        if (n >= 13) {
+            meldOk = false
+            meldGroups = emptyList()
+            val newHand = lastMelds.isNotEmpty() || meldCandSig.isNotEmpty() ||
+                (lastN in 1..12)
+            if (newHand) {
+                finishRoundIfAny(snap)
+                lastMelds = emptyList()
+                prevMeldSig = emptyList()
+                meldCandSig = emptyList()
+                meldCandHits = 0
+            }
+        } else {
+            // 手牌张数 + 3*副露组数 = 13/14；对不上说明这一帧多认/漏认，丢这帧副露
+            val allowed = listOf(13, 14).filter { it >= n && (it - n) % 3 == 0 }
+                .map { (it - n) / 3 }.toSet()
+            if (meldGroups.isNotEmpty() && meldGroups.size !in allowed) meldOk = false
+        }
+
+        // 副露识别要连续两帧一致才采信：避免横置牌/结算阴影偶发误识别。
+        if (meldOk) {
+            val candSig = meldGroups.map { it.tiles }
+            if (candSig != meldCandSig) {
+                meldCandSig = candSig
+                meldCandHits = 1
+            } else {
+                meldCandHits += 1
+            }
+            if (meldCandHits >= 2) {
+                if (meldGroups.isNotEmpty()) lastMelds = meldGroups
+                else if (n < 13) lastMelds = emptyList()
+            }
+        }
+
+        if (n >= 13) {
+            lastN = n
+            lastHand14 = if (n == 14) labels else null
+            lastConcealed = if (n == 13) labels else emptyList()
+        }
 
         // 副露变化：新增一组 → 评估这次吃/碰/杠
         val sig = lastMelds.map { it.tiles }
@@ -244,6 +300,18 @@ class OverlayService : Service() {
             tvTiles?.text = if (labels.isNotEmpty()) {
                 snap.note + "\n" + labels.joinToString(" ") { display(it) }
             } else snap.note
+        }
+    }
+
+    private fun clearRoundState(keepHand: Boolean = false) {
+        lastMelds = emptyList()
+        prevMeldSig = emptyList()
+        meldCandSig = emptyList()
+        meldCandHits = 0
+        lastConcealed = emptyList()
+        if (!keepHand) {
+            lastHand14 = null
+            lastN = 0
         }
     }
 
@@ -317,11 +385,46 @@ class OverlayService : Service() {
     /** 记录 + 实时写进小窗（worker 线程调用，UI 用 main.post）。 */
     private fun addRecord(rec: Rec) {
         records.add(rec)
+        roundRecords.add(rec)
         prefs.edit().putString(
             "recent",
             records.takeLast(200).joinToString("\n") { "${it.title}\t${it.verdict}\t${it.detail}" }
         ).apply()
         main.post { appendRecordRow(rec) }
+    }
+
+    /** 本局结束：把本局的记录存进 SharedPreferences（round_<局号>），然后重置局号。 */
+    private fun finishRoundIfAny(snap: ScreenRecognizer.Snapshot) {
+        if (roundRecords.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val payload = org.json.JSONObject().apply {
+            put("round", roundNo)
+            put("endedAt", now)
+            put("records", org.json.JSONArray().apply {
+                for (r in roundRecords) {
+                    put(org.json.JSONObject().apply {
+                        put("title", r.title); put("verdict", r.verdict)
+                        put("detail", r.detail); put("good", r.good)
+                    })
+                }
+            })
+        }
+        prefs.edit().putString("round_$roundNo", payload.toString()).apply()
+        roundNo += 1
+        roundRecords.clear()
+        main.post { appendRoundRow() }
+    }
+
+    private fun appendRoundRow() {
+        val box = recordsBox ?: return
+        val tv = TextView(this).apply {
+            text = "—— 新的一局（上一局已存档）——"
+            textSize = 11f
+            setTextColor(Color.parseColor("#8FA4BA"))
+            setPadding(0, 8, 0, 4)
+        }
+        box.addView(tv)
+        recordsScroll?.post { recordsScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun appendRecordRow(rec: Rec) {
